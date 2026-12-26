@@ -21,6 +21,7 @@ pub struct TileCache<V: Clone> {
     entries: HashMap<String, CacheEntry<V>>,
     order: Vec<String>, // most-recent at front
     max_size: usize,
+    default_ttl: u64,
     tick: u64,
     stats: CacheStats,
 }
@@ -36,21 +37,22 @@ pub struct CacheStats {
 }
 
 impl<V: Clone> TileCache<V> {
+    /// A cache of at most `max_size` entries that live 100 ticks. A size of 0
+    /// stores nothing.
     pub fn new(max_size: usize) -> Self {
+        Self::with_ttl(max_size, 100)
+    }
+
+    /// Like [`new`](Self::new), with another default lifetime.
+    pub fn with_ttl(max_size: usize, ttl_ticks: u64) -> Self {
         Self {
             entries: HashMap::new(),
             order: Vec::new(),
             max_size,
+            default_ttl: ttl_ticks,
             tick: 0,
             stats: CacheStats::default(),
         }
-    }
-
-    pub fn with_ttl(max_size: usize, ttl_ticks: u64) -> Self {
-        let c = Self::new(max_size);
-        // Default TTL stored per entry
-        let _ = ttl_ticks; // applied on insert
-        c
     }
 
     pub fn tick(&mut self) {
@@ -65,7 +67,7 @@ impl<V: Clone> TileCache<V> {
         self.stats.gets += 1;
         // Check TTL first
         if let Some(e) = self.entries.get(key) {
-            if self.tick > e.created_tick + e.ttl_ticks {
+            if self.tick - e.created_tick > e.ttl_ticks {
                 self.remove_entry(key);
                 self.stats.expired += 1;
                 return None;
@@ -76,7 +78,7 @@ impl<V: Clone> TileCache<V> {
         }
         // Now safe to mutate
         let entry = self.entries.get_mut(key).unwrap();
-        entry.hits += 1;
+        entry.hits = entry.hits.saturating_add(1);
         entry.last_access_tick = self.tick;
         let value = entry.value.clone();
         self.promote(key);
@@ -84,13 +86,16 @@ impl<V: Clone> TileCache<V> {
         Some(value)
     }
 
-    /// Insert a value with default TTL (100 ticks).
+    /// Insert a value with the default TTL.
     pub fn insert(&mut self, key: &str, value: V) {
-        self.insert_with_ttl(key, value, 100)
+        self.insert_with_ttl(key, value, self.default_ttl)
     }
 
     /// Insert with custom TTL in ticks.
     pub fn insert_with_ttl(&mut self, key: &str, value: V, ttl_ticks: u64) {
+        if self.max_size == 0 {
+            return;
+        }
         self.stats.inserts += 1;
         if self.entries.contains_key(key) {
             // Update existing
@@ -163,7 +168,7 @@ impl<V: Clone> TileCache<V> {
         let expired: Vec<String> = self
             .entries
             .iter()
-            .filter(|(_, e)| self.tick > e.created_tick + e.ttl_ticks)
+            .filter(|(_, e)| self.tick - e.created_tick > e.ttl_ticks)
             .map(|(k, _)| k.clone())
             .collect();
         let count = expired.len();
@@ -181,7 +186,7 @@ impl<V: Clone> TileCache<V> {
             .iter()
             .map(|(k, e)| (k.as_str(), e.hits))
             .collect();
-        ranked.sort_by_key(|a| std::cmp::Reverse(a.1));
+        ranked.sort_by_key(|e| std::cmp::Reverse(e.1));
         ranked.truncate(n);
         ranked
     }
@@ -370,3 +375,79 @@ mod tests {
         assert_eq!(c.get("nums"), Some(vec![1, 2, 3]));
     }
 }
+
+#[cfg(test)]
+mod model_tests {
+    use super::*;
+
+    #[test]
+    fn zero_size_stores_nothing() {
+        let mut c: TileCache<u8> = TileCache::new(0);
+        c.insert("a", 1);
+        assert_eq!((c.len(), c.get("a")), (0, None));
+    }
+
+    #[test]
+    fn with_ttl_sets_the_default() {
+        let mut c: TileCache<u8> = TileCache::with_ttl(10, 5);
+        c.insert("a", 1);
+        for _ in 0..6 {
+            c.tick();
+        }
+        assert_eq!(c.get("a"), None);
+    }
+
+    /// Random operations against a list kept most-recent first.
+    #[test]
+    fn matches_a_plain_list() {
+        let mut seed = 5u64;
+        let mut next = |n: u64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (seed >> 33) % n
+        };
+        for _ in 0..500 {
+            let size = next(4) as usize;
+            let ttl = if next(5) == 0 { u64::MAX } else { next(4) };
+            let mut c: TileCache<u64> = TileCache::with_ttl(size, ttl);
+            let mut model: Vec<(String, u64, u64)> = Vec::new(); // key, value, made
+            let mut now = 0u64;
+            for step in 0..60 {
+                let key = format!("k{}", next(5));
+                let at = model.iter().position(|e| e.0 == key);
+                match next(3) {
+                    0 => {
+                        c.tick();
+                        now += 1;
+                    }
+                    1 => {
+                        c.insert(&key, step);
+                        if size > 0 {
+                            match at {
+                                Some(i) => drop(model.remove(i)),
+                                None => model.truncate(size - 1),
+                            }
+                            model.insert(0, (key, step, now));
+                        }
+                    }
+                    _ => {
+                        let mut want = None;
+                        if let Some(i) = at {
+                            let e = model.remove(i);
+                            if now - e.2 <= ttl {
+                                want = Some(e.1);
+                                model.insert(0, e);
+                            }
+                        }
+                        assert_eq!(c.get(&key), want);
+                    }
+                }
+                let keys: Vec<&str> = model.iter().map(|e| e.0.as_str()).collect();
+                assert_eq!(c.lru_order(), keys);
+            }
+        }
+    }
+}
+
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
