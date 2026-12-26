@@ -19,7 +19,7 @@ pub struct CacheEntry<V: Clone> {
 /// LRU cache with TTL eviction.
 pub struct TileCache<V: Clone> {
     entries: HashMap<String, CacheEntry<V>>,
-    order: Vec<String>,          // most-recent at front
+    order: Vec<String>, // most-recent at front
     max_size: usize,
     tick: u64,
     stats: CacheStats,
@@ -37,8 +37,13 @@ pub struct CacheStats {
 
 impl<V: Clone> TileCache<V> {
     pub fn new(max_size: usize) -> Self {
-        Self { entries: HashMap::new(), order: Vec::new(), max_size,
-               tick: 0, stats: CacheStats::default() }
+        Self {
+            entries: HashMap::new(),
+            order: Vec::new(),
+            max_size,
+            tick: 0,
+            stats: CacheStats::default(),
+        }
     }
 
     pub fn with_ttl(max_size: usize, ttl_ticks: u64) -> Self {
@@ -48,8 +53,12 @@ impl<V: Clone> TileCache<V> {
         c
     }
 
-    pub fn tick(&mut self) { self.tick += 1; }
-    pub fn current_tick(&self) -> u64 { self.tick }
+    pub fn tick(&mut self) {
+        self.tick += 1;
+    }
+    pub fn current_tick(&self) -> u64 {
+        self.tick
+    }
 
     /// Get a cached value. Returns None on miss or expired.
     pub fn get(&mut self, key: &str) -> Option<V> {
@@ -98,10 +107,17 @@ impl<V: Clone> TileCache<V> {
         while self.entries.len() >= self.max_size {
             self.evict_lru();
         }
-        self.entries.insert(key.to_string(), CacheEntry {
-            key: key.to_string(), value, hits: 0,
-            created_tick: self.tick, last_access_tick: self.tick, ttl_ticks,
-        });
+        self.entries.insert(
+            key.to_string(),
+            CacheEntry {
+                key: key.to_string(),
+                value,
+                hits: 0,
+                created_tick: self.tick,
+                last_access_tick: self.tick,
+                ttl_ticks,
+            },
+        );
         self.order.insert(0, key.to_string());
     }
 
@@ -110,7 +126,9 @@ impl<V: Clone> TileCache<V> {
         if self.entries.remove(key).is_some() {
             self.order.retain(|k| k != key);
             true
-        } else { false }
+        } else {
+            false
+        }
     }
 
     /// Clear all entries.
@@ -120,34 +138,49 @@ impl<V: Clone> TileCache<V> {
     }
 
     /// Current size.
-    pub fn len(&self) -> usize { self.entries.len() }
-    pub fn is_empty(&self) -> bool { self.entries.is_empty() }
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
 
     /// Hit rate (0.0 - 1.0).
     pub fn hit_rate(&self) -> f64 {
-        if self.stats.gets == 0 { return 0.0; }
+        if self.stats.gets == 0 {
+            return 0.0;
+        }
         self.stats.hits as f64 / self.stats.gets as f64
     }
 
     /// Stats.
-    pub fn stats(&self) -> &CacheStats { &self.stats }
+    pub fn stats(&self) -> &CacheStats {
+        &self.stats
+    }
 
     /// Expire all entries past their TTL.
     pub fn expire_all(&mut self) -> usize {
-        let expired: Vec<String> = self.entries.iter()
+        let expired: Vec<String> = self
+            .entries
+            .iter()
             .filter(|(_, e)| self.tick > e.created_tick + e.ttl_ticks)
             .map(|(k, _)| k.clone())
             .collect();
         let count = expired.len();
-        for k in &expired { self.remove_entry(k); }
+        for k in &expired {
+            self.remove_entry(k);
+        }
         self.stats.expired += count as u64;
         count
     }
 
     /// Get top-N most-hit entries.
     pub fn top_hits(&self, n: usize) -> Vec<(&str, u32)> {
-        let mut ranked: Vec<(&str, u32)> = self.entries.iter()
-            .map(|(k, e)| (k.as_str(), e.hits)).collect();
+        let mut ranked: Vec<(&str, u32)> = self
+            .entries
+            .iter()
+            .map(|(k, e)| (k.as_str(), e.hits))
+            .collect();
         ranked.sort_by(|a, b| b.1.cmp(&a.1));
         ranked.truncate(n);
         ranked
@@ -224,7 +257,9 @@ mod tests {
     fn test_ttl_expiry() {
         let mut c: TileCache<String> = TileCache::new(10);
         c.insert_with_ttl("k", "v".to_string(), 5);
-        for _ in 0..5 { c.tick(); }
+        for _ in 0..5 {
+            c.tick();
+        }
         assert_eq!(c.get("k"), Some("v".to_string())); // tick 5, not expired yet
         c.tick(); // tick 6
         assert_eq!(c.get("k"), None); // expired
@@ -236,7 +271,9 @@ mod tests {
         let mut c: TileCache<i32> = TileCache::new(10);
         c.insert_with_ttl("a", 1, 3);
         c.insert_with_ttl("b", 2, 10);
-        for _ in 0..5 { c.tick(); }
+        for _ in 0..5 {
+            c.tick();
+        }
         let expired = c.expire_all();
         assert_eq!(expired, 1);
         assert_eq!(c.len(), 1);
@@ -286,8 +323,12 @@ mod tests {
         c.insert("a", 1);
         c.insert("b", 2);
         c.insert("c", 3);
-        for _ in 0..5 { c.get("a"); }
-        for _ in 0..2 { c.get("c"); }
+        for _ in 0..5 {
+            c.get("a");
+        }
+        for _ in 0..2 {
+            c.get("c");
+        }
         let top = c.top_hits(2);
         assert_eq!(top[0].0, "a");
         assert_eq!(top[0].1, 5);
