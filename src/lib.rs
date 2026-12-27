@@ -77,7 +77,7 @@ impl<V: Clone> TileCache<V> {
             return None;
         }
         // Now safe to mutate
-        let entry = self.entries.get_mut(key).unwrap();
+        let entry = self.entries.get_mut(key)?;
         entry.hits = entry.hits.saturating_add(1);
         entry.last_access_tick = self.tick;
         let value = entry.value.clone();
